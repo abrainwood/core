@@ -174,6 +174,22 @@ def mock_somfy_config_entry() -> MockConfigEntry:
 
 
 @pytest.fixture
+def mock_local_config_entry() -> MockConfigEntry:
+    """Return a config entry set up via the Local API."""
+    return MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=TEST_GATEWAY_ID,
+        data={
+            "host": "gateway-1234-5678-9123.local:8443",
+            "token": "1234123412341234",
+            "verify_ssl": True,
+            "hub": TEST_SERVER,
+            "api_type": "local",
+        },
+    )
+
+
+@pytest.fixture
 def mock_client() -> MockOverkizClient:
     """Return a configurable mock Overkiz client."""
     return MockOverkizClient()

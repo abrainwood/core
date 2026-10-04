@@ -18,6 +18,7 @@ from pyoverkiz.enums import (
     APIType,
     OverkizCommand,
     OverkizState,
+    Protocol,
     Server,
     UIClass,
     UIWidget,
@@ -174,6 +175,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: OverkizDataConfigEntry) 
         raise ConfigEntryNotReady("Server is unavailable") from exception
     except SomfyServiceError as exception:
         raise ConfigEntryNotReady("Somfy service error") from exception
+
+    if api_type == APIType.LOCAL and all(
+        device.identifier.protocol is Protocol.INTERNAL for device in setup.devices
+    ):
+        raise ConfigEntryNotReady("Gateway has not reported its devices yet")
 
     coordinator = OverkizDataUpdateCoordinator(
         hass,
