@@ -2,13 +2,13 @@
 
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 import logging
 from typing import TYPE_CHECKING, Any, override
 
 from aiohttp import ClientConnectorError, ServerDisconnectedError
 from pyoverkiz.client import OverkizClient
-from pyoverkiz.enums import EventName, ExecutionState, Protocol
+from pyoverkiz.enums import APIType, EventName, ExecutionState, Protocol
 from pyoverkiz.exceptions import (
     BadCredentialsError,
     InvalidEventListenerIdError,
@@ -44,6 +44,7 @@ from homeassistant.helpers.update_coordinator import (
     UpdateFailed,
     UpdateFailedUnreachable,
 )
+from homeassistant.util import dt as dt_util
 from homeassistant.util.decorator import Registry
 
 from .const import (
@@ -51,6 +52,7 @@ from .const import (
     IGNORED_OVERKIZ_DEVICES,
     LOGGER,
     RATE_LIMIT_RETRY_AFTER,
+    TOKEN_REJECTED_GRACE,
     UPDATE_INTERVAL,
     UPDATE_INTERVAL_EXECUTION,
 )
@@ -111,6 +113,7 @@ class OverkizDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
         self.areas = self._places_to_area(places) if places else None
         self._default_update_interval = UPDATE_INTERVAL
         self.reload_requested = False
+        self._token_rejected_since: datetime | None = None
 
         self.is_stateless = all(
             device.identifier.protocol in (Protocol.RTS, Protocol.INTERNAL)
@@ -122,13 +125,12 @@ class OverkizDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
     @override
     async def _async_update_data(self) -> dict[str, Device]:
         """Fetch Overkiz data via event listener."""
+        rejected_since, self._token_rejected_since = self._token_rejected_since, None
         try:
             events = await self.client.fetch_events()
-        except (
-            BadCredentialsError,
-            NotAuthenticatedError,
-            OAuth2TokenRequestReauthError,
-        ) as exception:
+        except NotAuthenticatedError as exception:
+            raise self._record_token_rejection(rejected_since) from exception
+        except (BadCredentialsError, OAuth2TokenRequestReauthError) as exception:
             raise ConfigEntryAuthFailed("Invalid authentication.") from exception
         except OAuth2TokenRequestError as exception:
             raise UpdateFailed("Failed to refresh OAuth2 token.") from exception
@@ -165,8 +167,10 @@ class OverkizDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
             try:
                 await self.client.login()
                 self.devices = await self._get_devices()
-            except (BadCredentialsError, NotAuthenticatedError) as exception:
+            except BadCredentialsError as exception:
                 raise ConfigEntryAuthFailed("Invalid authentication.") from exception
+            except NotAuthenticatedError as exception:
+                raise self._record_token_rejection(rejected_since) from exception
             except TooManyRequestsError as exception:
                 raise UpdateFailed("Too many requests, try again later.") from exception
 
@@ -187,6 +191,18 @@ class OverkizDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
             self.update_interval = self._default_update_interval
 
         return self.devices
+
+    def _record_token_rejection(
+        self, rejected_since: datetime | None
+    ) -> ConfigEntryAuthFailed | UpdateFailed:
+        """Record the rejection and return the failure to raise; local gateways get a grace period."""
+        if self.client.server_config.api_type != APIType.LOCAL:
+            return ConfigEntryAuthFailed("Invalid authentication.")
+        now = dt_util.utcnow()
+        self._token_rejected_since = rejected_since or now
+        if now - self._token_rejected_since > TOKEN_REJECTED_GRACE:
+            return ConfigEntryAuthFailed("Invalid authentication.")
+        return UpdateFailed("Local gateway rejected the token.")
 
     async def _get_devices(self) -> dict[str, Device]:
         """Fetch devices."""
