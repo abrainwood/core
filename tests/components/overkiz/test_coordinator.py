@@ -10,6 +10,7 @@ from pyoverkiz.enums import ExecutionState, OverkizState, Server
 from pyoverkiz.exceptions import (
     InvalidEventListenerIdError,
     MaintenanceError,
+    NotAuthenticatedError,
     ServiceUnavailableError,
     SomfyServiceError,
     TooManyConcurrentRequestsError,
@@ -32,7 +33,7 @@ from homeassistant.components.overkiz.const import (
     UPDATE_INTERVAL_EXECUTION,
     UPDATE_INTERVAL_SAUTER_SMART_CONTROL,
 )
-from homeassistant.config_entries import ConfigEntryState
+from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
 from homeassistant.const import STATE_UNAVAILABLE, TargetKey
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
@@ -40,6 +41,7 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er
 from . import DEFAULT_SETUP_FIXTURE
 from .conftest import FixtureDevice, MockOverkizClient, SetupOverkizIntegration
 from .helpers import (
+    REAUTH_RECORD,
     async_deliver_events,
     device_created_event,
     device_removed_event,
@@ -47,8 +49,10 @@ from .helpers import (
     device_updated_event,
     execution_registered_event,
     execution_state_changed_event,
+    flow_sources,
     gateway_alive_event,
     gateway_down_event,
+    overkiz_log_records,
 )
 from .test_config_flow import TEST_EMAIL, TEST_GATEWAY_ID, TEST_PASSWORD
 
@@ -804,3 +808,40 @@ async def test_sauter_smart_control_polls_before_session_expires(
     await hass.async_block_till_done()
 
     assert mock_client.fetch_events.await_count == 1
+
+
+async def test_cloud_rejecting_the_token_starts_reauth_immediately(
+    hass: HomeAssistant,
+    setup_overkiz_integration: SetupOverkizIntegration,
+    mock_client: MockOverkizClient,
+    freezer: FrozenDateTimeFactory,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Cloud sessions are renewed by the client, so a rejection means reauth."""
+    await setup_overkiz_integration(fixture=TEMPERATURE_SENSOR.fixture)
+    mock_client.fetch_events.side_effect = NotAuthenticatedError
+
+    freezer.tick(UPDATE_INTERVAL)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+
+    assert flow_sources(hass) == [SOURCE_REAUTH]
+    assert overkiz_log_records(caplog) == [REAUTH_RECORD]
+
+
+async def test_cloud_rejecting_the_token_while_reconnecting_starts_reauth(
+    hass: HomeAssistant,
+    setup_overkiz_integration: SetupOverkizIntegration,
+    mock_client: MockOverkizClient,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A cloud login rejected after a dropped connection means reauth."""
+    await setup_overkiz_integration(fixture=TEMPERATURE_SENSOR.fixture)
+    mock_client.fetch_events.side_effect = ServerDisconnectedError
+    mock_client.login.side_effect = NotAuthenticatedError
+
+    freezer.tick(UPDATE_INTERVAL)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+
+    assert flow_sources(hass) == [SOURCE_REAUTH]

@@ -1,6 +1,7 @@
 """Shared helpers for Overkiz integration tests."""
 
 from datetime import timedelta
+import logging
 from typing import Any
 
 from freezegun.api import FrozenDateTimeFactory
@@ -21,6 +22,7 @@ from pyoverkiz.models import (
     GatewayAliveEvent,
     GatewayDownEvent,
 )
+import pytest
 from pytest_homeassistant.common import async_fire_time_changed
 
 from homeassistant.components.overkiz.const import UPDATE_INTERVAL
@@ -207,3 +209,30 @@ async def async_deliver_events(
     freezer.tick(update_interval)
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
+
+
+TOKEN_REJECTED_RECORD = (
+    logging.ERROR,
+    "Error fetching device events data: Local gateway rejected the token.",
+)
+REAUTH_RECORD = (
+    logging.ERROR,
+    "Authentication failed while fetching device events data: Invalid authentication.",
+)
+
+
+def overkiz_log_records(caplog: pytest.LogCaptureFixture) -> list[tuple[int, str]]:
+    """Return the level and message of every non-debug overkiz log record."""
+    return [
+        (record.levelno, record.getMessage())
+        for record in caplog.records
+        if record.name == "homeassistant.components.overkiz"
+        and record.levelno > logging.DEBUG
+    ]
+
+
+def flow_sources(hass: HomeAssistant) -> list[str]:
+    """Return the source of every flow in progress."""
+    return [
+        flow["context"]["source"] for flow in hass.config_entries.flow.async_progress()
+    ]
